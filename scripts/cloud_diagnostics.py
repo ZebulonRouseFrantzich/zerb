@@ -63,10 +63,12 @@ def source_catalog(sources):
         if len(package) > 1024:
             raise ValueError("diagnostic package bound")
         text = raw.decode()
-        entry = catalog.setdefault(package, {"tests": set(), "files": {}})
+        entry = catalog.setdefault(package, {"tests": set(), "event_tests": set(), "files": {}})
         entry["tests"].update(re.findall(r"^func (Test[A-Za-z0-9_]{0,252})\(", text, re.MULTILINE))
+        entry["event_tests"].update(re.findall(r"^func ((?:Test|Fuzz|Example)[A-Za-z0-9_]{0,252})\(", text, re.MULTILINE))
         entry["files"].setdefault(path.name, []).append((name, len(text.splitlines())))
     return MappingProxyType({name: MappingProxyType({"tests": frozenset(row["tests"]),
+        "event_tests": frozenset(row["event_tests"]),
         "files": MappingProxyType({file: tuple(locations) for file, locations in row["files"].items()})})
         for name, row in catalog.items()})
 
@@ -113,12 +115,20 @@ def test_event_summary(log, catalog):
             entry = catalog.get(package) if isinstance(package, str) else None
             if (entry is None or not isinstance(test, str) or
                     len(test.encode("utf-8", errors="surrogatepass")) > 1024 or
-                    (test and test.split("/", 1)[0] not in entry["tests"])):
+                    (test and test.split("/", 1)[0] not in entry["event_tests"])):
                 raise ValueError("uncatalogued event")
-            if package not in packages and len(packages) >= MAX_EVENTS:
-                raise ValueError("package bound")
-            packages.add(package)
             action = row.get("Action")
+            if package in finished:
+                raise ValueError("event after package completion")
+            if action == "start":
+                if test or package in packages or len(packages) >= MAX_EVENTS:
+                    raise ValueError("package start or bound")
+                packages.add(package)
+                continue
+            if package not in packages:
+                raise ValueError("missing package start")
+            if action == "output" and not isinstance(row.get("Output"), str):
+                raise ValueError("non-text output")
             key = (package, test)
             if action == "run" and test:
                 if key in active or len(active) >= MAX_EVENTS:
@@ -130,6 +140,8 @@ def test_event_summary(log, catalog):
                 if test:
                     active.remove(key)
                 else:
+                    if any(key[0] == package for key in active):
+                        raise ValueError("unfinished tests")
                     finished.add(package)
                 terminals += 1
                 counts["tests" if test else "packages"][action] += 1
