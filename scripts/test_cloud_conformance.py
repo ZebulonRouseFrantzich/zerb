@@ -93,6 +93,27 @@ class GateTests(unittest.TestCase):
             self.assertTrue(Path(output).is_file())
             self.assertTrue(Path(output + ".checks.jsonl").is_file())
 
+    def test_cli_and_report_retain_observed_skips_without_qualifying_host(self):
+        report = valid_report()
+        report.update({"status": "passed", "execution_policy": {}})
+        report["checks"][0]["test_events"] = {
+            "status": "incomplete", "tests": {"pass": 5, "fail": 0, "skip": 2},
+            "packages": {"pass": 1, "fail": 0, "skip": 1}}
+        self.assertEqual(cloud.gate_status(report), "passed")
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            output = str(Path(directory) / "report.json")
+            stdout = io.StringIO()
+            with mock.patch.object(cloud, "collect", return_value=report), redirect_stdout(stdout):
+                self.assertEqual(cloud.main(["--output", output]), 0)
+            self.assertEqual(stdout.getvalue().splitlines(), [
+                "cloud conformance: passed",
+                "cloud conformance: observed skips: 2 test events, 1 package events; incomplete test summaries: 1",
+            ])
+            saved = json.loads(Path(output).read_text())
+            self.assertEqual(saved["checks"][0]["test_events"], report["checks"][0]["test_events"])
+            self.assertFalse(saved["host_qualified"])
+            self.assertFalse(saved["release_supported"])
+
     def test_missing_unknown_failed_and_lying_check_statuses_fail(self):
         for value in (None, "unknown", "pass", "failed", "not-exercised", True):
             with self.subTest(value=value):

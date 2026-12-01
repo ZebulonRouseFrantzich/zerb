@@ -23,7 +23,7 @@ import time
 
 sys.dont_write_bytecode = True
 
-from cloud_diagnostics import failure_diagnostics, source_catalog, MAX_CATALOG_BYTES, MAX_CATALOG_FILES, MAX_SOURCE_BYTES
+from cloud_diagnostics import failure_diagnostics, test_event_summary, source_catalog, MAX_CATALOG_BYTES, MAX_CATALOG_FILES, MAX_SOURCE_BYTES
 
 SCHEMA = "zerb-cloud-conformance-v1"
 CA_PATH = "internal/proof/adapters/testdata/reviewed-ca-bundle.pem"
@@ -400,6 +400,9 @@ def run_check(name, argv, repo, env, temp, checkpoint=None, catalog=None):
             code, reason = None, "command-unavailable-or-timeout"
         log.seek(0, os.SEEK_END)
         size = log.tell()
+        summary = None
+        if name in ("proof-race", "foundation-race", "parser-upstream-race"):
+            summary = test_event_summary(log, catalog or {})
         diagnostics = "omitted-success"
         if code != 0:
             try:
@@ -409,6 +412,8 @@ def run_check(name, argv, repo, env, temp, checkpoint=None, catalog=None):
     row = {"name": name, "status": "passed" if code == 0 else "failed", "argv": argv,
             "exit_code": code, "reason": reason, "diagnostic_bytes": size,
             "elapsed_seconds": round(time.monotonic() - start, 3), "diagnostics": diagnostics}
+    if summary is not None:
+        row["test_events"] = summary
     if checkpoint is not None:
         checkpoint({"event": "check-complete", "check": {key: value for key, value in row.items() if key != "argv"}})
     return row
@@ -702,6 +707,13 @@ def main(argv=None):
         stream.flush()
         os.fsync(stream.fileno())
     print("cloud conformance: " + report["status"])
+    summaries = [row["test_events"] for row in report["checks"] if "test_events" in row]
+    if summaries:
+        skips = sum(row["tests"]["skip"] for row in summaries)
+        package_skips = sum(row["packages"]["skip"] for row in summaries)
+        incomplete = sum(row["status"] != "observed" for row in summaries)
+        print(f"cloud conformance: observed skips: {skips} test events, {package_skips} package events; "
+              f"incomplete test summaries: {incomplete}")
     # Keep the CLI actionable without copying private paths or tool output.
     if (not args.inventory_only and "failure" not in report and report["status"] == "failed"
             and all(check["status"] == "not-exercised" for check in report["checks"])):

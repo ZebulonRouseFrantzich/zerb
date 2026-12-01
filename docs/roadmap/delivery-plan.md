@@ -29,6 +29,18 @@ define redaction, bounded source/role observations, fsync checkpoints and incomp
 evidence handling; raw tool output is not retained. This is diagnostic maintenance,
 not additional host qualification or permission to enable execution.
 
+The three Go JSON race stages also retain bounded terminal-event counts for tests
+and packages in the report and diagnostic journal, including on successful commands.
+The CLI prints observed skips and the number of incomplete summaries. Subtests and
+repetitions count as separate events, not distinct acceptance rows. Only identifiers
+from the pre-run source catalog are admitted; arbitrary output and dynamic subcase
+names are never retained by this summary. Malformed, oversized, unknown or unfinished
+streams and exceeded bounds are explicitly incomplete. Counts are observations of
+the subprocess stream, not independently authenticated execution or host coverage.
+Their completeness is diagnostic: command exit status and the existing cloud gate
+remain separate. A passing cloud stage with skips leaves the corresponding frozen-host
+and installed-binary acceptance rows unexercised under VAL-002/004/005.
+
 ## Phase 0 — Authority migration and exhaustive disposition
 
 ### Purpose

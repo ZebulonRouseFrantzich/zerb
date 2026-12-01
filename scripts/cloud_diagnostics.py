@@ -87,6 +87,61 @@ def assembly_record(value):
             (not has_status or type(value["raw_status"]) is int and 0 <= value["raw_status"] <= 65535))
 
 
+def test_event_summary(log, catalog):
+    """Count observed terminal events, not distinct cases or qualified coverage."""
+    counts = {kind: {action: 0 for action in ("pass", "fail", "skip")}
+              for kind in ("tests", "packages")}
+    active, packages, finished = set(), set(), set()
+    dropped, terminals = 0, 0
+    log.seek(0)
+    while True:
+        raw = log.readline(MAX_LINE + 1)
+        if not raw:
+            break
+        if len(raw) > MAX_LINE:
+            dropped += 1
+            while raw and not raw.endswith(b"\n"):
+                raw = log.readline(MAX_LINE + 1)
+            continue
+        try:
+            if not raw.endswith(b"\n"):
+                raise ValueError("partial record")
+            row = json.loads(raw, object_pairs_hook=unique_object)
+            if not isinstance(row, dict):
+                raise ValueError("non-object")
+            package, test = row.get("Package"), row.get("Test", "")
+            entry = catalog.get(package) if isinstance(package, str) else None
+            if (entry is None or not isinstance(test, str) or
+                    len(test.encode("utf-8", errors="surrogatepass")) > 1024 or
+                    (test and test.split("/", 1)[0] not in entry["tests"])):
+                raise ValueError("uncatalogued event")
+            if package not in packages and len(packages) >= MAX_EVENTS:
+                raise ValueError("package bound")
+            packages.add(package)
+            action = row.get("Action")
+            key = (package, test)
+            if action == "run" and test:
+                if key in active or len(active) >= MAX_EVENTS:
+                    raise ValueError("active test bound or duplicate run")
+                active.add(key)
+            elif action in ("pass", "fail", "skip"):
+                if terminals >= MAX_EVENTS or (test and key not in active) or (not test and package in finished):
+                    raise ValueError("terminal bound or unmatched terminal")
+                if test:
+                    active.remove(key)
+                else:
+                    finished.add(package)
+                terminals += 1
+                counts["tests" if test else "packages"][action] += 1
+            elif action not in ("start", "output", "pause", "cont", "bench"):
+                raise ValueError("unknown action")
+        except (ValueError, UnicodeError, RecursionError):
+            dropped += 1
+    return {"status": "incomplete" if dropped or active or not packages or packages != finished else "observed",
+            **counts, "dropped_records": dropped,
+            "coverage": "terminal-event observations only; subtests and repetitions are separate events; not host qualification"}
+
+
 def failure_diagnostics(log, catalog):
     """Locations and typed records are observations, never authentication proof."""
     events = deque(maxlen=MAX_EVENTS)
