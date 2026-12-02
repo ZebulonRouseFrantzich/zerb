@@ -30,9 +30,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	for _, diagnostic := range result.diagnostics {
-		fmt.Fprintln(stdout, diagnostic)
+		if _, err := fmt.Fprintln(stdout, diagnostic); err != nil {
+			fmt.Fprintln(stderr, "importcheck: cannot write report")
+			return 2
+		}
 	}
-	fmt.Fprintf(stdout, "importcheck: %d error(s), %d target Go file(s); foundation import edges only (cmd/zerb excluded; not Phase 6 acceptance)\n", len(result.diagnostics), result.files)
+	if _, err := fmt.Fprintf(stdout, "importcheck: %d error(s), %d target Go file(s); foundation import edges only (cmd/zerb excluded; not Phase 6 acceptance)\n", len(result.diagnostics), result.files); err != nil {
+		fmt.Fprintln(stderr, "importcheck: cannot write report")
+		return 2
+	}
 	if len(result.diagnostics) != 0 {
 		return 1
 	}
