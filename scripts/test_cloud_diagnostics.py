@@ -37,6 +37,86 @@ class DiagnosticTests(unittest.TestCase):
         return {"role": "F", "mode": "held", "sequence": 1, "event": "wait",
                 "phase": "status", "subject": "M", "raw_status": 137 << 8}
 
+    def test_successful_json_stage_retains_skip_counts_in_journal(self):
+        sentinel = "private-subcase-and-output"
+        records = [{"Package": "example.test/proof", "Action": "start"},
+                   self.record("run", Test="TestFixture/" + sentinel),
+                   self.record("output", Test="TestFixture/" + sentinel, Output=sentinel),
+                   self.record("skip", Test="TestFixture/" + sentinel),
+                   {"Package": "example.test/proof", "Action": "pass"}]
+        script = "import sys;sys.stdout.write(" + repr("".join(json.dumps(row) + "\n" for row in records)) + ")"
+        checkpoints = []
+        result = cloud.run_check("proof-race", [sys.executable, "-c", script], self.repo,
+                                 cloud.environment(self.root, os.defpath), self.root,
+                                 checkpoints.append, self.catalog)
+        self.assertEqual(result["status"], "passed")
+        summary = result["test_events"]
+        self.assertEqual(summary["status"], "observed")
+        self.assertEqual(summary["tests"], {"pass": 0, "fail": 0, "skip": 1})
+        self.assertEqual(summary["packages"], {"pass": 1, "fail": 0, "skip": 0})
+        self.assertEqual(checkpoints[-1]["check"]["test_events"], summary)
+        result.pop("argv")
+        self.assertNotIn(sentinel, json.dumps(result))
+        self.assertNotIn(sentinel, json.dumps(checkpoints))
+
+    def test_test_event_counts_separate_packages_subtests_and_repetitions(self):
+        records = [{"Package": "example.test/proof", "Action": "start"},
+                   self.record("run"), self.record("pass"), self.record("run"), self.record("skip"),
+                   self.record("run", Test="TestFixture/subcase"),
+                   self.record("output", Test="TestFixture/subcase", Output=json.dumps(self.record("skip"))),
+                   self.record("pass", Test="TestFixture/subcase"),
+                   {"Package": "example.test/proof", "Action": "skip"}]
+        raw = b"".join(json.dumps(row).encode() + b"\n" for row in records)
+        summary = diagnostics.test_event_summary(io.BytesIO(raw), self.catalog)
+        self.assertEqual(summary["status"], "observed")
+        self.assertEqual(summary["tests"], {"pass": 2, "fail": 0, "skip": 1})
+        self.assertEqual(summary["packages"], {"pass": 0, "fail": 0, "skip": 1})
+
+    def test_test_event_summary_requires_package_lifecycle_and_text_output(self):
+        start = {"Package": "example.test/proof", "Action": "start"}
+        done = {"Package": "example.test/proof", "Action": "pass"}
+        for rows in ([done], [start, start, done],
+                     [start, done, self.record("run"), self.record("pass")],
+                     [start, self.record("run"), done, self.record("pass")],
+                     [start, self.record("output", Output=123), done]):
+            raw = b"".join(json.dumps(row).encode() + b"\n" for row in rows)
+            self.assertEqual(diagnostics.test_event_summary(io.BytesIO(raw), self.catalog)["status"], "incomplete")
+
+    def test_fuzz_and_example_events_use_catalog_without_widening_failure_catalog(self):
+        sources = dict(self.sources)
+        sources["fixture_test.go"] += b"func FuzzSeed(f *testing.F) {}\nfunc ExampleValue() {}\n"
+        catalog = diagnostics.source_catalog(sources)
+        records = [{"Package": "example.test/proof", "Action": "start"}]
+        for name in ("FuzzSeed/seed#0", "ExampleValue"):
+            records.extend((self.record("run", Test=name), self.record("pass", Test=name)))
+        records.append({"Package": "example.test/proof", "Action": "pass"})
+        raw = b"".join(json.dumps(row).encode() + b"\n" for row in records)
+        summary = diagnostics.test_event_summary(io.BytesIO(raw), catalog)
+        self.assertEqual(summary["status"], "observed")
+        self.assertEqual(summary["tests"]["pass"], 2)
+        self.assertNotIn("FuzzSeed", catalog["example.test/proof"]["tests"])
+
+    def test_test_event_summary_refuses_untrustworthy_or_partial_counts(self):
+        package = {"Package": "example.test/proof", "Action": "pass"}
+        good = [{"Package": "example.test/proof", "Action": "start"},
+                self.record("run"), self.record("pass"), package]
+        for bad in (b"not json\n", b'{"Action":"pass","Action":"skip"}\n',
+                    b"X" * (diagnostics.MAX_LINE + 1) + b"\n",
+                    json.dumps(self.record("skip", Package="private-package")).encode() + b"\n",
+                    json.dumps(self.record("skip", Test="PrivateTest")).encode() + b"\n",
+                    json.dumps(self.record("skip")).encode()):
+            raw = b"".join(json.dumps(row).encode() + b"\n" for row in good) + bad
+            summary = diagnostics.test_event_summary(io.BytesIO(raw), self.catalog)
+            self.assertEqual(summary["status"], "incomplete")
+            self.assertNotIn("private", json.dumps(summary).lower())
+        for records in ([], [self.record("run")], [self.record("pass"), package],
+                        good + [self.record("pass")]):
+            raw = b"".join(json.dumps(row).encode() + b"\n" for row in records)
+            self.assertEqual(diagnostics.test_event_summary(io.BytesIO(raw), self.catalog)["status"], "incomplete")
+        raw = b"".join(json.dumps(row).encode() + b"\n" for row in good)
+        with mock.patch.object(diagnostics, "MAX_EVENTS", 1):
+            self.assertEqual(diagnostics.test_event_summary(io.BytesIO(raw), self.catalog)["status"], "incomplete")
+
     def test_failed_command_checkpoint_retains_identity_status_order_not_values(self):
         sentinel = "must-not-persist"
         records = [self.record("run", Test="TestFixture/" + sentinel),

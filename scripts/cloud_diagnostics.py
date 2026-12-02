@@ -63,10 +63,12 @@ def source_catalog(sources):
         if len(package) > 1024:
             raise ValueError("diagnostic package bound")
         text = raw.decode()
-        entry = catalog.setdefault(package, {"tests": set(), "files": {}})
+        entry = catalog.setdefault(package, {"tests": set(), "event_tests": set(), "files": {}})
         entry["tests"].update(re.findall(r"^func (Test[A-Za-z0-9_]{0,252})\(", text, re.MULTILINE))
+        entry["event_tests"].update(re.findall(r"^func ((?:Test|Fuzz|Example)[A-Za-z0-9_]{0,252})\(", text, re.MULTILINE))
         entry["files"].setdefault(path.name, []).append((name, len(text.splitlines())))
     return MappingProxyType({name: MappingProxyType({"tests": frozenset(row["tests"]),
+        "event_tests": frozenset(row["event_tests"]),
         "files": MappingProxyType({file: tuple(locations) for file, locations in row["files"].items()})})
         for name, row in catalog.items()})
 
@@ -85,6 +87,71 @@ def assembly_record(value):
     has_status = "raw_status" in value
     return (has_status == (value["event"] in ("wait", "retained-exit")) and
             (not has_status or type(value["raw_status"]) is int and 0 <= value["raw_status"] <= 65535))
+
+
+def test_event_summary(log, catalog):
+    """Count observed terminal events, not distinct cases or qualified coverage."""
+    counts = {kind: {action: 0 for action in ("pass", "fail", "skip")}
+              for kind in ("tests", "packages")}
+    active, packages, finished = set(), set(), set()
+    dropped, terminals = 0, 0
+    log.seek(0)
+    while True:
+        raw = log.readline(MAX_LINE + 1)
+        if not raw:
+            break
+        if len(raw) > MAX_LINE:
+            dropped += 1
+            while raw and not raw.endswith(b"\n"):
+                raw = log.readline(MAX_LINE + 1)
+            continue
+        try:
+            if not raw.endswith(b"\n"):
+                raise ValueError("partial record")
+            row = json.loads(raw, object_pairs_hook=unique_object)
+            if not isinstance(row, dict):
+                raise ValueError("non-object")
+            package, test = row.get("Package"), row.get("Test", "")
+            entry = catalog.get(package) if isinstance(package, str) else None
+            if (entry is None or not isinstance(test, str) or
+                    len(test.encode("utf-8", errors="surrogatepass")) > 1024 or
+                    (test and test.split("/", 1)[0] not in entry["event_tests"])):
+                raise ValueError("uncatalogued event")
+            action = row.get("Action")
+            if package in finished:
+                raise ValueError("event after package completion")
+            if action == "start":
+                if test or package in packages or len(packages) >= MAX_EVENTS:
+                    raise ValueError("package start or bound")
+                packages.add(package)
+                continue
+            if package not in packages:
+                raise ValueError("missing package start")
+            if action == "output" and not isinstance(row.get("Output"), str):
+                raise ValueError("non-text output")
+            key = (package, test)
+            if action == "run" and test:
+                if key in active or len(active) >= MAX_EVENTS:
+                    raise ValueError("active test bound or duplicate run")
+                active.add(key)
+            elif action in ("pass", "fail", "skip"):
+                if terminals >= MAX_EVENTS or (test and key not in active) or (not test and package in finished):
+                    raise ValueError("terminal bound or unmatched terminal")
+                if test:
+                    active.remove(key)
+                else:
+                    if any(key[0] == package for key in active):
+                        raise ValueError("unfinished tests")
+                    finished.add(package)
+                terminals += 1
+                counts["tests" if test else "packages"][action] += 1
+            elif action not in ("start", "output", "pause", "cont", "bench"):
+                raise ValueError("unknown action")
+        except (ValueError, UnicodeError, RecursionError):
+            dropped += 1
+    return {"status": "incomplete" if dropped or active or not packages or packages != finished else "observed",
+            **counts, "dropped_records": dropped,
+            "coverage": "terminal-event observations only; subtests and repetitions are separate events; not host qualification"}
 
 
 def failure_diagnostics(log, catalog):
