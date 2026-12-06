@@ -45,6 +45,34 @@ Use Go 1.24 with the existing `go.mod`/`go.sum`, and record the exact compiler i
 
 Begin with the real account HOME and ambient XDG paths intact. Commands capture their protected identities before constructing disposable child environments; setting parent HOME to a temporary directory defeats that precondition and is rejected. Supply an explicit canonical repository root even if invoking from elsewhere. Disposable base, artifacts, generated source, manager roots, destinations and sentinels must be disjoint from the repository and every captured home/XDG/credential path (VAL-002). Use separate, existing, owner-only btrfs bases for each slice, with separate artifact subdirectories and no nested proof roots.
 
+### Read-only tuple and proof-base stop check
+
+Run this from inside the approved disposable guest after setting the four existing proof-base paths. A Fedora image name does not establish the booted kernel, and the cloud report's `repository_filesystem` is about the checkout, not any proof base. A registered Btrfs driver also does not establish a Btrfs mount for these paths (VAL-001/002).
+
+```sh
+(
+  check() {
+    "$@" || {
+      printf '%s\n' 'Stop: the booted host or at least one proof base does not match.' >&2
+      exit 1
+    }
+  }
+  check grep -Eq '^ID=(fedora|"fedora")$' /etc/os-release
+  check grep -Eq '^VERSION_ID=(44|"44")$' /etc/os-release
+  check test "$(uname -m)" = x86_64
+  check test "$(uname -r)" = 7.1.10-200.fc44.x86_64
+  check test "$(id -u)" -ne 0
+  for base in "${GIT_BASE:-}" "${ADAPTER_BASE:-}" "${STATE_BASE:-}" "${SCHEMA_BASE:-}"; do
+    check test -n "$base"
+    check test -d "$base"
+    check test "$(realpath -e -- "$base")" = "$base"
+    check test "$(findmnt --noheadings --output FSTYPE --target "$base")" = btrfs
+  done
+)
+```
+
+Run the block by itself; on any failure, stop before invoking a proof. This reads metadata only. It does not validate base ownership, mount permissions or disjointness, cgroup delegation, namespaces, tool identities, or proof results. The remaining checks and proof commands below still apply. Record a mismatch without mounting, reformatting, installing a kernel, or changing policy as part of this preflight.
+
 The following commands are the actual command interfaces. Assign each variable to an already prepared canonical absolute path on the approved host; these assignments are operator inputs, not paths created or verified by this document. `PROOF_BIN` is an existing disposable build directory outside the repository/home/XDG graph. Set `GOCACHE` and `GOMODCACHE` to separate disposable build-cache directories there before dependency/build checks, so they do not write the real account home. Keep process-scoped `GOFLAGS=-mod=readonly` for checks/builds. `GIT_BASE`, `ADAPTER_BASE`, `STATE_BASE` and `SCHEMA_BASE` are the separate btrfs bases. Each `*_ARTIFACTS` directory already exists below its corresponding base. `NODE_LOCK` is the copied authored fixture beneath `ADAPTER_BASE`.
 
 ```sh
