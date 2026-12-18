@@ -670,6 +670,16 @@ def collect(repo, output_parent, temp, inventory_only, checkpoint=None):
     return report
 
 
+def print_required_checks(report):
+    # VAL-004/005: disclose only fixed labels from the bounded collector rows.
+    # These local observations do not qualify the host or support (VAL-001).
+    for status in ("failed", "not-exercised"):
+        names = [name for name in REQUIRED_CHECKS
+                 if any(row["name"] == name and row["status"] == status for row in report["checks"])]
+        if names:
+            print("cloud conformance: required checks " + status + ": " + ", ".join(names))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, help="new JSON file outside repository")
@@ -707,6 +717,7 @@ def main(argv=None):
         stream.flush()
         os.fsync(stream.fileno())
     print("cloud conformance: " + report["status"])
+    print_required_checks(report)
     summaries = [row["test_events"] for row in report["checks"] if "test_events" in row]
     if summaries:
         skips = sum(row["tests"]["skip"] for row in summaries)

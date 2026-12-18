@@ -88,6 +88,7 @@ class GateTests(unittest.TestCase):
                 self.assertEqual(cloud.main(["--output", output]), 1)
             self.assertEqual(stdout.getvalue().splitlines(), [
                 "cloud conformance: failed",
+                "cloud conformance: required checks not-exercised: " + ", ".join(cloud.REQUIRED_CHECKS),
                 "cloud conformance: checks not run; unverified prerequisites: go, golangci-lint, reviewed CA bundle",
             ])
             self.assertTrue(Path(output).is_file())
@@ -235,6 +236,59 @@ class GateTests(unittest.TestCase):
             for label in ("before", "after"):
                 report["tools"][label]["mise"]["candidate_match"][field] = "passed"
             self.assertEqual(cloud.gate_status(report), "failed")
+
+
+class ConsoleTests(unittest.TestCase):
+    """Fictional collector reports only; no conformance or child execution."""
+
+    def console(self, report):
+        report["status"] = cloud.gate_status(report)
+        original = copy.deepcopy(report)
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            cloud.print_required_checks(report)
+        self.assertEqual(report, original)
+        self.assertEqual(cloud.gate_status(report), original["status"])
+        self.assertFalse(report["host_qualified"])
+        self.assertFalse(report["release_supported"])
+        return stdout.getvalue().splitlines()
+
+    def test_mixed_results_use_fixed_check_order_and_omit_private_fields(self):
+        report = valid_report()
+        for index, status in ((0, "failed"), (2, "not-exercised"), (4, "failed"), (9, "not-exercised")):
+            report["checks"][index].update({"status": status, "exit_code": 7,
+                "reason": "fictional raw error", "argv": ["/fictional/private/command"],
+                "diagnostics": {"text": "fictional log text"}})
+        report["checks"].reverse()
+        self.assertEqual(self.console(report), [
+            "cloud conformance: required checks failed: proof-race, release-build",
+            "cloud conformance: required checks not-exercised: lint, parser-upstream-race",
+        ])
+
+    def test_all_failed_and_all_not_exercised(self):
+        for status in ("failed", "not-exercised"):
+            with self.subTest(status=status):
+                report = valid_report()
+                report["checks"] = [{"name": name, "status": status} for name in cloud.REQUIRED_CHECKS]
+                self.assertEqual(self.console(report), [
+                    "cloud conformance: required checks " + status + ": " + ", ".join(cloud.REQUIRED_CHECKS),
+                ])
+
+    def test_inventory_only_names_unexercised_checks_without_changing_gate(self):
+        report = valid_report()
+        report["inventory_only"] = True
+        report["checks"] = [{"name": name, "status": "not-exercised"} for name in cloud.REQUIRED_CHECKS]
+        self.assertEqual(self.console(report), [
+            "cloud conformance: required checks not-exercised: " + ", ".join(cloud.REQUIRED_CHECKS),
+        ])
+
+    def test_passed_checks_do_not_get_mislabeled_when_other_gate_evidence_fails(self):
+        for failure in (False, True):
+            with self.subTest(failure=failure):
+                report = valid_report()
+                if failure:
+                    report["stability"]["status"] = "failed"
+                self.assertEqual(self.console(report), [])
 
 
 class FilesystemTests(unittest.TestCase):
