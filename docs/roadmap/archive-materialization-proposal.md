@@ -88,9 +88,10 @@ parser/decompressor state, and report the combined simultaneous bound.
 For the approved raw USTAR, a validated entry may be a temporary bounded slice
 of the private snapshot without another payload copy. Compressed formats are
 outside the first artifact grammar, so no decompressor is added here.
-`PinFile` returns an append-grown whole buffer and offers no exported streaming
-reader. A hash of an open mutable file followed by reopening is not a substitute
-for the owned snapshot. A sealed descriptor-backed representation is an
+`PinFile` returns an independently owned, exact-capacity whole buffer only after
+bounded measurement and reread, and offers no exported streaming reader. A hash
+of an open mutable file followed by reopening is not a substitute for the owned
+snapshot. A sealed descriptor-backed representation is an
 alternative if measured input cannot fit; it needs its own authority, kernel,
 descriptor, storage and lifecycle contract before implementation.
 
